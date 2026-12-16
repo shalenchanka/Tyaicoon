@@ -167,6 +167,23 @@ def _shell(model, x, y, z, width, rise, color, sides, overhang):
     model.mesh(vertices, faces, color)
 
 
+def _hollow(model, x, z, low, high, outer, inner, sides, color):
+    """A round wall ring open at the middle: outer and inner walls and a flat top between them (a drum around a
+    lower court or platform, a gasholder frame, an arena rim). The body or a lower tier closes the middle."""
+    vertices = [
+        (x + r * sin(2 * pi * j / sides), y, z + r * cos(2 * pi * j / sides))
+        for r, y in ((outer, low), (outer, high), (inner, low), (inner, high))
+        for j in range(sides)
+    ]
+    ob, ot, ib, it = ((lambda k: lambda j: k * sides + j % sides)(k) for k in range(4))
+    faces = []
+    for j in range(sides):
+        faces += [(ob(j), ob(j + 1), ot(j + 1)), (ob(j), ot(j + 1), ot(j))]
+        faces += [(ib(j), it(j + 1), ib(j + 1)), (ib(j), it(j), it(j + 1))]
+        faces += [(ot(j), ot(j + 1), it(j + 1)), (ot(j), it(j + 1), it(j))]
+    model.mesh(vertices, faces, color)
+
+
 def _onion(model, x, z, y, r, height, color, round_sides):
     model.sphere((x, y + 0.3 * height, z), (2.24 * r, 0.6 * height, 2.24 * r), color, sides=round_sides)
     model.cylinder((x, y + 0.75 * height, z), 0, 0.55 * r, 0.5 * height, color, sides=8)
@@ -452,7 +469,8 @@ def tiered_tower(model, frame):
     params: {"body": {...}?, "towers": [{"at": anchor?, "base_m": 0, "yaw_deg"?: ..., "tiers": [...], "cap": {...},
     "finial": {...}?}], plus any tower key at the top level as a default for every tower}.
     A tier: {"plan": "square"|"octagon"|"round", "width_m", "height_m", "color", "top_width_m"?,
-    "cornice": {"height_m", "overhang_m", "color"}?, "openings": {"width_m", "height_m", "color", "sill_m"?}?}.
+    "cornice": {"height_m", "overhang_m", "color"}?, "openings": {"width_m", "height_m", "color", "sill_m"?}?,
+    "inner_width_m"?: a round ring open in the middle, e.g. a drum's rim around a lower platform (cap "flat")}.
     """
     params = frame.get("params") or {}
     where = f"tiered_tower {frame['id']}"
@@ -504,6 +522,13 @@ def _towers(model, frame, params, where):
             top_width = float(tier.get("top_width_m", width))
             low = level - SINK_M if number == 0 and level == 0 else level
             high = level + height
+            if "inner_width_m" in tier:
+                inner = float(tier["inner_width_m"])
+                if tier["plan"] != "round" or not 0 < inner < min(width, top_width) or "openings" in tier:
+                    raise ValueError(f"{tier_where}: inner_width_m needs a round plan, a smaller width and no openings")
+                _hollow(model, x, z, low, high, top_width / 2, inner / 2, sides, tier["color"])
+                level, last_width = high, top_width
+                continue
             model.cylinder(
                 (x, (low + high) / 2, z),
                 _prism_radius(tier["plan"], top_width),
