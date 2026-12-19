@@ -86,6 +86,8 @@ The harness retains a whole building polygon when it intersects the window. It u
 
 For a procedural landmark, start with the [harbor tower](../examples/harbor/architecture.json). The target identifies a mapped feature. The recipe receives its footprint in metres, with the origin at its centroid. Dimensions, colours and anchors stay in the catalogue. The available recipes include tiered towers, domes, heritage blocks, measured volumes, construction sites, street hotels, retail stores and ribbon blocks.
 
+A round fort or drum with a raised rim around a lower platform uses `tiered_tower`: the mapped footprint as a flat `body` at platform height, and a `round` tier with `inner_width_m` and a `flat` cap for the rim. A further tower can stand on the rim at an anchor.
+
 For a simple rectangular hall, use [`gabled_hall`](../harness/gabled_hall.py). The ridge follows the long axis. Try this entry in a copy of Orchard Grove by saving the array as `hall.json` and setting `"architecture_file": "hall.json"` in `area.json`. The eave and ridge heights are measured above local ground. Choose a different recipe for a courtyard or an irregular plan.
 
 ```json
