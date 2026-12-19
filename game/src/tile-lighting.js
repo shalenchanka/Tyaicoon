@@ -14,6 +14,7 @@ import * as THREE from 'three';
 import {fieldLattice, lampDecks, lampMaterials, lampMeshes, lampParts, lampShapes, lightField} from './street-lighting.js';
 import {releaseAfterUpload, textureUploader} from './gpu-upload.js';
 import {lampCuller} from './lamp-culling.js';
+import {PooledSlot} from './instance-pool.js';
 
 const REACH_M = 60;         // farther than any light pool radius (2.45 × the highest optical height)
 const SPILL_M = 1000;       // a field covers at most this much beyond its tile square
@@ -38,7 +39,9 @@ export function latticeWindow(lattice, [x0, z0, x1, z1]) {
   ];
 }
 
-export function createTileLighting({frame, manifest, model}) {
+// `pools` (instance-pool.js): the lamps of all tiles are drawn from shared meshes, with per-instance culling by the
+// pool; without it each tile owns its lamp meshes and culls them itself.
+export function createTileLighting({frame, manifest, model, pools = null}) {
   const intensity = {value: 0};
   const shapes = lampShapes();
   const materials = lampMaterials(intensity);
@@ -174,8 +177,8 @@ export function createTileLighting({frame, manifest, model}) {
   function receivers(result) {
     const list = [];
     for (const mesh of result.group.children) if (mesh.userData.lightingReceiver) list.push([mesh, mesh.userData.lightingReceiver]);
-    for (const mesh of result.streetSpace?.children ?? []) if (!mesh.isInstancedMesh && mesh.name !== 'wire') list.push([mesh, 'ground']);
-    for (const deck of result.lightingDecks ?? []) deck.group.traverse(mesh => { if (!mesh.isInstancedMesh) list.push([mesh, deck.id]); });
+    for (const mesh of result.streetSpace?.children ?? []) if (!mesh.isInstancedMesh && !mesh.isPooledSlot && mesh.name !== 'wire') list.push([mesh, 'ground']);
+    for (const deck of result.lightingDecks ?? []) deck.group.traverse(mesh => { if (!mesh.isInstancedMesh && !mesh.isPooledSlot) list.push([mesh, deck.id]); });
     return list;
   }
 
@@ -232,14 +235,31 @@ export function createTileLighting({frame, manifest, model}) {
         batches.get(id).items.push([matrix, tint, f]);
       }, none);
     }
-    state.meshes = lampMeshes(batches.values(), shapes, materials, color);
-    state.cull = lampCuller(state.meshes);
-    // Lamps (world coordinates) live in the tile group, offset back, so they show and fade with their tile.
-    for (const mesh of state.meshes) {
-      mesh.position.copy(result.group.position).negate();
-      mesh.updateMatrix();
-      mesh.matrixAutoUpdate = false;
-      result.group.add(mesh);
+    if (pools) {
+      // Slots stand in the tile group, offset back like the meshes below, so they show and fade with their tile.
+      for (const {form, isLit, items} of batches.values()) {
+        const matrices = new Float32Array(16 * items.length), colors = new Float32Array(3 * items.length);
+        items.forEach(([m, tint], i) => {
+          m.toArray(matrices, 16 * i);
+          (tint.isColor ? tint : color(tint)).toArray(colors, 3 * i);
+        });
+        const slot = new PooledSlot({name: 'Lighting ' + form, geometry: shapes[form], material: isLit ? materials.luminous : materials.bodies,
+          matrices, colors, records: items.map(item => item[2]), receiveShadow: false, cull: true, origin: [0, 0, 0]});
+        slot.position.copy(result.group.position).negate();
+        slot.updateMatrix();
+        slot.matrixAutoUpdate = false;
+        result.group.add(slot);
+      }
+    } else {
+      state.meshes = lampMeshes(batches.values(), shapes, materials, color);
+      state.cull = lampCuller(state.meshes);
+      // Lamps (world coordinates) live in the tile group, offset back, so they show and fade with their tile.
+      for (const mesh of state.meshes) {
+        mesh.position.copy(result.group.position).negate();
+        mesh.updateMatrix();
+        mesh.matrixAutoUpdate = false;
+        result.group.add(mesh);
+      }
     }
     // Light pools: this tile's own and context lamps and the loaded neighbours' lamps; then this tile's
     // lamps into the neighbours' fields.
@@ -288,7 +308,7 @@ export function createTileLighting({frame, manifest, model}) {
   return {
     add, remove,
     cull(camera) { for (const state of tiles.values()) state.cull?.(camera); },
-    get meshes() { return [...tiles.values()].flatMap(state => state.meshes); },
+    get meshes() { return pools ? pools.meshes(null, {lamps: true}) : [...tiles.values()].flatMap(state => state.meshes); },
     setIntensity(value) { intensity.value = value; },
     tick,
     prepare,

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {curbFrame, drawStop, stopGeometry, stopMaterial} from './transport-stops.js';
 import {surface, streetTexture} from './terrain-palette.js';
 import {entryIndexAt} from './feature-ranges.js';
+import {PooledSlot} from './instance-pool.js';
 
 import overlays from '../../configs/terrain/overlays.json' with {type: 'json'};
 
@@ -744,8 +745,12 @@ export function computeStreetSpace(features, project, elevation, roadDecks = new
 
 // Make part: one mesh per surface kind and one instanced mesh per furniture kind, in compute order.
 // `material(kind)` and `geometry(kind)` default to a fresh set, as each call made before tiles.
+// `pooled` (streamed tiles, instance-pool.js): the opaque furniture kinds become slots of shared pooled meshes instead of
+// one mesh each. `pooledMaterial(kind)` (default `material`) is the shared material they then wear, so a deck's
+// furniture pools with the tile's. Signal lenses (recoloured per instance by road-traffic.js) and transparent
+// materials (sorted by object) keep their own mesh.
 export function makeStreetSpace({surfaces, furniture, stats, stopFrames, pavingAt},
-  {material = createStreetMaterials(), geometry = streetInstanceGeometry} = {}) {
+  {material = createStreetMaterials(), geometry = streetInstanceGeometry, pooled = false, pooledMaterial = material} = {}) {
   const group = new THREE.Group();
   group.name = 'Street space';
   group.userData.stats = stats;
@@ -758,6 +763,15 @@ export function makeStreetSpace({surfaces, furniture, stats, stopFrames, pavingA
     group.add(mesh);
   }
   for (const {kind, matrices, features} of furniture) {
+    // A deck's emissive kinds are switched day and night on their own material, which the tile's does not share.
+    const emissive = kind === 'litPlatform' || kind === 'stopDisplay' || kind.startsWith('posterLit');
+    if (pooled && kind !== 'signalLens' && !(emissive && pooledMaterial !== material)) {
+      const shared = pooledMaterial(kind);
+      if (!shared.transparent) {
+        group.add(new PooledSlot({name: kind, geometry: geometry(kind), material: shared, matrices, colors: null, records: features, receiveShadow: true}));
+        continue;
+      }
+    }
     const mesh = new THREE.InstancedMesh(geometry(kind), material(kind), matrices.length / 16);
     mesh.instanceMatrix.array.set(matrices);
     mesh.name = kind;

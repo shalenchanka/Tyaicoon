@@ -459,7 +459,7 @@ function* makeTileSteps(computed, tile, shared, {info = tile.v1 ? tileInfo(tile.
         own.geometries.push(surface.geometry);
         if (!tile.v1) for (const name of ['normal', 'uv']) surface.geometry.getAttribute(name)?.onUpload(releaseArray);
       }
-      streetSpace = makeStreetSpace(street, {material: shared.streetMaterials('main'), geometry: shared.streetGeometry});
+      streetSpace = makeStreetSpace(street, {material: shared.streetMaterials('main'), geometry: shared.streetGeometry, pooled: Boolean(shared.pooling)});
       group.add(streetSpace);
     } else if (item.type === 'vegetation') {
       if (!globalThis.__bisect?.has('noVegetation')) {
@@ -478,7 +478,8 @@ function* makeTileSteps(computed, tile, shared, {info = tile.v1 ? tileInfo(tile.
         own.geometries.push(surface.geometry);
         if (!tile.v1) for (const name of ['normal', 'uv']) surface.geometry.getAttribute(name)?.onUpload(releaseArray);
       }
-      const surface = makeStreetSpace(street, {material: shared.streetMaterials('deck:' + deck.id), geometry: shared.streetGeometry});
+      const surface = makeStreetSpace(street, {material: shared.streetMaterials('deck:' + deck.id), geometry: shared.streetGeometry,
+        pooled: Boolean(shared.pooling), pooledMaterial: shared.streetMaterials('main')});
       if (deck.blind) {
         surface.visible = false;
         group.add(surface);

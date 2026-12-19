@@ -17,6 +17,7 @@ import {measureStream} from './perf.js';
 import {createSharedResources, createTileBuilder, wrapV1} from './tile-build.js';
 export {warmTileDownloads} from './tile-build.js';
 import {createTileLighting} from './tile-lighting.js';
+import {createInstancePools} from './instance-pool.js';
 import {installStaticRanges} from './static-ranges.js';
 import {createOutdoorAdvertising} from './outdoor-advertising.js';
 import {createBusinessSigns, signsMode} from './business-signs.js';
@@ -183,6 +184,7 @@ export function estimateBytes(root, shared = new Set()) {
       array(geometry.index);
     }
     if (object.isInstancedMesh) { array(object.instanceMatrix); array(object.instanceColor); }
+    for (const pooled of object.userData?.pooledArrays ?? []) if (!seen.has(pooled.buffer)) { seen.add(pooled.buffer); bytes += pooled.byteLength; }
     for (const material of [object.material].flat()) {
       if (!material || shared.has(material)) continue;
       for (const value of Object.values(material)) {
@@ -256,6 +258,7 @@ export function heapBytes(result, {shared = new Set(), renderBytes = 0} = {}) {
       seen.add(geometry);
     }
     if (object.isInstancedMesh) { add(object.instanceMatrix?.array); add(object.instanceColor?.array); }
+    for (const pooled of object.userData?.pooledArrays ?? []) add(pooled);
     for (const colors of Object.values(object.userData?.colorAttributes ?? {})) add(colors?.array);
     for (const material of [object.material].flat()) {
       if (!material || shared.has(material)) continue;
@@ -317,7 +320,7 @@ export function flightLead(previous, target, time, frame) {
 // options: manifest, baseUrl (scene.json URL), builder ({build(render, {signal})}), parent (THREE.Object3D),
 // budgetBytes (default 1 GB), maxFetches (6), fetchJson(url, signal), onChange(event), frame (sceneFrame).
 export function createTileManager(options) {
-  const {manifest, builder, parent, onChange = () => {}} = options;
+  const {manifest, builder, parent, onChange = () => {}, onFade = () => {}} = options;
   const frame = options.frame ?? sceneFrame(manifest);
   const fetchJson = options.fetchJson ?? defaultFetchJson;
   const maxFetches = options.maxFetches ?? 6;
@@ -1327,6 +1330,7 @@ export function createTileManager(options) {
       const transitioning = t < 1 || Boolean(record.rise);
       if (transitioning !== Boolean(record.fadingOn)) {
         record.fadingOn = transitioning;
+        onFade(record, record.fadingOn);
         setFading(group, record, record.fadingOn);
       }
       // Shadows switch once, when the fade ends (hlod-fade.js).
@@ -1425,22 +1429,27 @@ export function createTileManager(options) {
     releaseInspectionLeaf(selectedKey) { if (inspectionLeaf !== selectedKey) inspectionLeaf = null; },
     distantHit(ray) {
       let nearest = null;
+      const consider = hit => {
+        if (!hit || nearest && nearest.hit.distance <= hit.distance) return;
+        const owner = hit.object.userData;
+        const feature = owner.feature || owner.entryAt?.(hit)?.feature || owner.featureAt?.(hit);
+        const column = Math.floor((hit.point.x+frame.center[0])/frame.tileSize);
+        const row = Math.floor((hit.point.z+frame.center[1])/frame.tileSize);
+        const key = feature?.inspectionLeaf ?? tileKey(column,row);
+        if (records.has(key)) nearest = {hit,refine:key};
+      };
+      let parents = false;
       for (const record of records.values()) {
         if (!record.entry.parent || !record.displayed || record.state !== 'built' || !ray.ray.intersectsBox(record.box)) continue;
+        parents = true;
         const result = record.result;
         const candidates = [...result.selectables,...result.streetMeshes].filter(mesh => mesh.visible && mesh.parent?.visible);
         const first = ray.intersectObjects(candidates,false).find(hit => hit.object.visible);
-        const treeHit = result.pickVegetation?.(ray);
-        for (const hit of [first,treeHit]) {
-          if (!hit || nearest && nearest.hit.distance <= hit.distance) continue;
-          const owner = hit.object.userData;
-          const feature = owner.feature || owner.entryAt?.(hit)?.feature || owner.featureAt?.(hit);
-          const column = Math.floor((hit.point.x+frame.center[0])/frame.tileSize);
-          const row = Math.floor((hit.point.z+frame.center[1])/frame.tileSize);
-          const key = feature?.inspectionLeaf ?? tileKey(column,row);
-          if (records.has(key)) nearest = {hit,refine:key};
-        }
+        consider(first);
+        consider(result.pickVegetation?.(ray));
       }
+      // Street furniture of displayed parents is pooled across tiles (instance-pool.js): one test for all of them.
+      if (parents) consider(ray.intersectObjects(options.pooledMeshes?.('parent') ?? [],false).find(hit => hit.object.visible));
       return nearest;
     },
     tickFades,
@@ -1498,7 +1507,7 @@ export function createTileManager(options) {
 
 // One model over all loaded tiles with the interface main.js uses (the geometryFor model of version 1).
 // Tile results (tile-build.js makeTile) provide world-space methods and fields.
-export function createTileModel(manager, manifest) {
+export function createTileModel(manager, manifest, pools = null) {
   const frame = manager.frame;
   let resultsOf = null, resultsCache = [];
   const results = () => {
@@ -1620,7 +1629,7 @@ export function createTileModel(manager, manifest) {
     roadDecks: decks('roadDecks'),
     monumentDecks: decks('monumentDecks'),
     streetSpace: {
-      get children() { return leaves().flatMap(result => result.streetMeshes ?? []); },
+      get children() { return [...leaves().flatMap(result => result.streetMeshes ?? []), ...(pools?.meshes('leaf') ?? [])]; },
       userData: {
         get stopFrames() { return new Map(results().flatMap(result => [...(result.stopFrames ?? [])])); },
         setNight(value) { night = value; for (const result of results()) result.setNight?.(value); },
@@ -1738,6 +1747,10 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
   const listeners = [];
   let model = null;
   const shared = createSharedResources(manifest);
+  // Instanced street furniture and lamps are drawn from meshes shared by all tiles (instance-pool.js).
+  // `?bisect=noPool` builds the per-tile meshes of before, for comparison.
+  const pools = manifest.wrapped || globalThis.__bisect?.has('noPool') ? null : createInstancePools({scene});
+  if (pools) shared.pooling = true;
   const builder = createTileBuilder({manifest, shared, recycleParentWorkers, recycleEvery, ...(workers == null ? {} : {workers})});
   let render = () => {};
   const advertising = createOutdoorAdvertising({project: frame.project, render: () => render()});
@@ -1817,6 +1830,7 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
   }
   const manager = createTileManager({manifest, baseUrl, builder, parent: root, budgetBytes, ceilingBytes, idleUnloadMs, graceMs, unloadFactor, maxParentLevel, maxParentBuilds, maxHeavyBuilds, heavyBuildBytes, startAllowanceBytes, ceilingMode, minShowMs, releaseStandIns, countFirstWave, ownCostParents, parentCost, prefetchHeldParents, keepPostedMerges, keepRecentSelections, panRelease, rawCacheBytes, onLimited, onEvent, frame, ordered,
     shared: () => new Set([...shared.owned(), ...advertising.owned(), ...signs.owned()]), prepare, instant: () => !gpu,
+    onFade: (record, on) => pools?.setFading(record.key, on), pooledMeshes: level => pools?.meshes(level) ?? [],
     onPrepared: () => render(),
     onChange(event) {
       const result = event.record.result;
@@ -1829,18 +1843,22 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
       if (event.type === 'added') model.adopt(result);
       if (lighting && event.type === 'added') lighting.add(event.record);
       if (lighting && event.type === 'removed') lighting.remove(event.record);
+      // After the lamps are attached: the tile's pooled slots (street furniture and lamps) join their pools.
+      if (pools && event.type === 'added' && result?.group) pools.attach(event.record.key, result.group, event.record.entry.parent ? 'parent' : 'leaf', result.group.position.toArray());
+      if (pools && event.type === 'removed') pools.detach(event.record.key);
       for (const listener of listeners) listener(event);
     }});
-  model = createTileModel(manager, manifest);
+  model = createTileModel(manager, manifest, pools);
   // Version 3: street lighting per tile (tile-lighting.js). A version 1 scene uses buildStreetLighting.
-  const lighting = manifest.wrapped ? null : createTileLighting({frame, manifest, model});
-  if (lighting && !ordered) {
+  const lighting = manifest.wrapped ? null : createTileLighting({frame, manifest, model, pools});
+  if ((lighting && !ordered) || pools) {
     // At this point in the render pass all world matrices are current and
     // Three.js has not submitted the instance buffers yet.
     const previous = scene.onBeforeRender;
     scene.onBeforeRender = function (renderer, root, camera, target) {
       previous.call(this, renderer, root, camera, target);
-      lighting.cull(camera);
+      if (lighting && !ordered) lighting.cull(camera);
+      pools?.update(camera);
     };
   }
   const legacyFar = Math.max(1000, Math.max(frame.width, frame.depth) * 12);
@@ -1886,7 +1904,7 @@ export function createStreaming({manifest, baseUrl, scene, budgetBytes, ceilingB
     scene.add(proxy);
   }
   return {
-    manager, model, root, sceneFrame: frame, lighting, advertising, signs,
+    manager, model, root, sceneFrame: frame, lighting, advertising, signs, pools,
     v1Scene: manifest.wrapped ? manifest.tiles[0].scene : null,
     builder,
     onChange: listener => listeners.push(listener),
