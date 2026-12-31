@@ -113,6 +113,21 @@ class GenericRecipeTest(unittest.TestCase):
             params = dict(TOWER, cap=dict(TOWER["cap"], kind=kind))
             self.assertTrue(build(tiered_tower, params))
 
+    def test_hollow_rim_around_a_lower_platform(self):
+        # A fictional round fort: a 12 m drum body with a 3 m rim, 30 m across and open over a 20 m platform.
+        rim = {"tiers": [{"plan": "round", "width_m": 30, "inner_width_m": 20, "height_m": 3, "color": "#86705f"}],
+               "base_m": 12, "cap": {"kind": "flat", "height_m": 0, "color": "#86705f"}}
+        parts = build(tiered_tower, {"round_sides": 24, "towers": [rim]})
+        (ring,) = [p for p in parts if p["kind"] == "mesh"]
+        self.assertEqual((len(ring["vertices"]), len(ring["faces"])), (4 * 24, 6 * 24))
+        radii = sorted({round((x * x + z * z) ** 0.5, 3) for x, _, z in ring["vertices"]})
+        self.assertEqual(radii, [10.0, 15.0])
+        self.assertEqual(sorted({y for _, y, _ in ring["vertices"]}), [12.0, 15.0])
+        for bad in ({"plan": "square"}, {"inner_width_m": 30}, {"openings": {"width_m": 1, "height_m": 1, "color": "#000"}}):
+            tier = dict(rim["tiers"][0], **bad)
+            with self.assertRaisesRegex(ValueError, "inner_width_m"):
+                build(tiered_tower, {"towers": [dict(rim, tiers=[tier])]})
+
     def test_hip_and_flat_bodies(self):
         for roof in (
             {"kind": "hip", "height_m": 5, "color": "#7b4a3c"},
