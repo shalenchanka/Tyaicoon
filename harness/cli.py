@@ -148,6 +148,10 @@ def _build_locked(args, config, directory):
 
         archive = context.reference(feed["file"])
         schedule = service(archive, digest(archive), feed["date"], feed["url"], feed["terms"])
+        if feed.get("derive_shapes"):
+            from .stop_shapes import derive
+
+            schedule = derive(schedule, context.reference(config["osm_file"]), config["bbox"])
         scene["liveTransit"] = dict(**store(directory, "transit", schedule), version=1, date=schedule["date"])
         if realtime := feed.get("realtime"):
             # Live vehicle positions (game/src/transit-live.js, docs/LIVE_TRANSIT.md): a JSON feed of the
